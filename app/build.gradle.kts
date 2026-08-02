@@ -327,3 +327,8 @@ dependencies {
         "androidx.test.espresso:espresso-core:3.6.1"
     )
 }
+
+tasks.register("unitTestClasses") {
+    description = "Synthetic task to satisfy IDE requirement for unitTestClasses"
+    group = "verification"
+}

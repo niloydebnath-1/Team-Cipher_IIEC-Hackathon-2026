@@ -1,94 +1,104 @@
-package com.example.nirapod.core
+package com.example.nirapod.data.repository
 
-import android.content.Context
-import com.example.nirapod.data.repository.AiRepository
-import com.example.nirapod.data.repository.AuthRepository
-import com.example.nirapod.data.repository.DemoRepositories
-import com.example.nirapod.data.repository.DemoAuthRepository
-import com.example.nirapod.data.repository.DemoReportRepository
-import com.example.nirapod.data.repository.DemoSosRepository
-import com.example.nirapod.data.repository.FirebaseAiRepository
-import com.example.nirapod.data.repository.FirebaseAuthRepository
-import com.example.nirapod.data.repository.FirestoreReportRepository
-import com.example.nirapod.data.repository.FirestoreSosRepository
-import com.example.nirapod.data.repository.ImageStorageRepository
-import com.example.nirapod.data.repository.LocalImageStorageRepository
-import com.example.nirapod.data.repository.ReportRepository
-import com.example.nirapod.data.repository.SosRepository
-import com.example.nirapod.data.repository.SupabaseImageStorageRepository
-import com.example.nirapod.util.LocationClient
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
+import android.net.Uri
+import com.example.nirapod.data.model.AiAnalysis
+import com.example.nirapod.data.model.AppUser
+import com.example.nirapod.data.model.HazardReport
+import com.example.nirapod.data.model.SosAlert
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
-class AppContainer(context: Context) {
+interface AuthRepository {
 
-    private val appContext = context.applicationContext
+    suspend fun login(
+        email: String,
+        password: String
+    ): Result<AppUser>
 
-    val demoSession: DemoSession =
-        DemoSession(appContext)
+    suspend fun register(
+        name: String,
+        email: String,
+        password: String,
+        role: String,
+        authorityType: String
+    ): Result<AppUser>
 
-    val locationClient: LocationClient =
-        LocationClient(appContext)
+    suspend fun currentUser(): AppUser?
 
-    val authRepository: AuthRepository
-    val reportRepository: ReportRepository
-    val sosRepository: SosRepository
-    val aiRepository: AiRepository
+    suspend fun saveFcmToken(token: String)
 
-    init {
-        if (AppConfig.firebaseConfigured) {
-
-            val firebaseAuth =
-                FirebaseAuth.getInstance()
-
-            val firestore =
-                FirebaseFirestore.getInstance()
-
-            val imageStorageRepository:
-                    ImageStorageRepository =
-                if (AppConfig.supabaseConfigured) {
-                    SupabaseImageStorageRepository(appContext)
-                } else {
-                    LocalImageStorageRepository(appContext)
-                }
-
-            authRepository =
-                FirebaseAuthRepository(
-                    firebaseAuth,
-                    firestore
-                )
-
-            reportRepository =
-                FirestoreReportRepository(
-                    firestore,
-                    imageStorageRepository
-                )
-
-            sosRepository =
-                FirestoreSosRepository(
-                    firestore
-                )
-
-            aiRepository =
-                FirebaseAiRepository(
-                    appContext
-                )
-
-        } else {
-
-            authRepository =
-                DemoAuthRepository(
-                    demoSession
-                )
-
-            reportRepository =
-                DemoReportRepository()
-
-            sosRepository =
-                DemoSosRepository()
-
-            aiRepository =
-                DemoRepositories()
-        }
+    fun observePendingUsers(): Flow<List<AppUser>> {
+        return flowOf(emptyList())
     }
+
+    suspend fun updateApproval(
+        userId: String,
+        approvalStatus: String
+    ): Result<Unit> {
+        return Result.failure(
+            UnsupportedOperationException(
+                "Admin operations are unavailable in demo mode"
+            )
+        )
+    }
+
+    fun logout()
+}
+
+interface ReportRepository {
+
+    fun observeReports(): Flow<List<HazardReport>>
+
+    fun observeMyReports(
+        userId: String
+    ): Flow<List<HazardReport>>
+
+    suspend fun getReport(
+        reportId: String
+    ): Result<HazardReport>
+
+    suspend fun submitReport(
+        report: HazardReport,
+        imageUri: Uri?
+    ): Result<String>
+
+    suspend fun updateStatus(
+        reportId: String,
+        status: String,
+        authorityId: String
+    ): Result<Unit>
+
+    suspend fun confirmReport(
+        reportId: String,
+        userId: String
+    ): Result<Unit>
+}
+
+interface SosRepository {
+
+    fun observeActiveSos(): Flow<List<SosAlert>>
+
+    suspend fun sendSos(
+        alert: SosAlert
+    ): Result<String>
+
+    suspend fun resolveSos(
+        id: String
+    ): Result<Unit>
+}
+
+interface ImageStorageRepository {
+
+    suspend fun uploadImage(
+        uri: Uri,
+        ownerId: String
+    ): Result<String>
+}
+
+interface AiRepository {
+
+    suspend fun analyze(
+        imageUri: Uri?,
+        description: String
+    ): Result<AiAnalysis>
 }

@@ -21,11 +21,52 @@ class FirebaseAuthRepository(
     private val auth: FirebaseAuth,
     private val firestore: FirebaseFirestore
 ) : AuthRepository {
-    override suspend fun login(email: String, password: String): Result<AppUser> = runCatching {
-        val result = auth.signInWithEmailAndPassword(email.trim(), password).await()
-        val uid = result.user?.uid ?: error("Authentication succeeded without a user")
-        firestore.collection("users").document(uid).get().await().toObject(AppUser::class.java)
-            ?: AppUser(uid = uid, email = email.trim())
+
+    override suspend fun login(
+        email: String,
+        password: String
+    ): Result<AppUser> = runCatching {
+
+        val cleanEmail = email.trim()
+
+        require(cleanEmail.isNotBlank()) {
+            "Email is required"
+        }
+
+        require(password.isNotBlank()) {
+            "Password is required"
+        }
+
+        val authResult = auth
+            .signInWithEmailAndPassword(
+                cleanEmail,
+                password
+            )
+            .await()
+
+        val uid = authResult.user?.uid
+            ?: error("Authentication succeeded without a user")
+
+        val document = firestore
+            .collection("users")
+            .document(uid)
+            .get()
+            .await()
+
+        val appUser = document.toObject(
+            AppUser::class.java
+        )
+
+        if (appUser == null) {
+            auth.signOut()
+            error(
+                "User profile was not found in Firestore. " +
+                        "Delete this account from Firebase Authentication " +
+                        "and register again."
+            )
+        }
+
+        appUser
     }
 
     override suspend fun register(
@@ -34,58 +75,202 @@ class FirebaseAuthRepository(
         password: String,
         role: String,
         authorityType: String
-    ): Result<AppUser> = runCatching {
-        require(name.isNotBlank()) { "Full name is required" }
-        require(password.length >= 6) { "Password must contain at least 6 characters" }
+    ): Result<AppUser> {
 
-        val selectedRole = runCatching { UserRole.valueOf(role) }
-            .getOrDefault(UserRole.CITIZEN)
+        var createdUid: String? = null
 
-        val selectedAuthorityType = if (selectedRole == UserRole.AUTHORITY) {
-            runCatching { AuthorityType.valueOf(authorityType) }
-                .getOrDefault(AuthorityType.NONE)
-        } else {
-            AuthorityType.NONE
+        return try {
+            val cleanName = name.trim()
+            val cleanEmail = email.trim()
+
+            require(cleanName.isNotBlank()) {
+                "Full name is required"
+            }
+
+            require(cleanEmail.isNotBlank()) {
+                "Email is required"
+            }
+
+            require(password.length >= 6) {
+                "Password must contain at least 6 characters"
+            }
+
+            val selectedRole = UserRole.entries
+                .firstOrNull { it.name == role }
+                ?: error("Invalid account role")
+
+            val selectedAuthorityType =
+                if (selectedRole == UserRole.AUTHORITY) {
+                    AuthorityType.entries.firstOrNull {
+                        it.name == authorityType
+                    } ?: AuthorityType.NONE
+                } else {
+                    AuthorityType.NONE
+                }
+
+            require(
+                selectedRole != UserRole.AUTHORITY ||
+                        selectedAuthorityType != AuthorityType.NONE
+            ) {
+                "Please select an authority type"
+            }
+
+            val approvalStatus =
+                when (selectedRole) {
+                    UserRole.CITIZEN ->
+                        ApprovalStatus.APPROVED
+
+                    UserRole.AUTHORITY,
+                    UserRole.ADMIN ->
+                        ApprovalStatus.PENDING
+                }
+
+            val authResult = auth
+                .createUserWithEmailAndPassword(
+                    cleanEmail,
+                    password
+                )
+                .await()
+
+            val firebaseUser = authResult.user
+                ?: error("Account creation failed")
+
+            createdUid = firebaseUser.uid
+
+            val appUser = AppUser(
+                uid = firebaseUser.uid,
+                name = cleanName,
+                email = cleanEmail,
+                role = selectedRole.name,
+                authorityType = selectedAuthorityType.name,
+                approvalStatus = approvalStatus.name
+            )
+
+            firestore
+                .collection("users")
+                .document(firebaseUser.uid)
+                .set(appUser)
+                .await()
+
+            Result.success(appUser)
+
+        } catch (error: Exception) {
+
+            val firebaseUser = auth.currentUser
+
+            if (
+                createdUid != null &&
+                firebaseUser?.uid == createdUid
+            ) {
+                try {
+                    firebaseUser.delete().await()
+                } catch (_: Exception) {
+                    // Ignore cleanup error.
+                }
+            }
+
+            auth.signOut()
+
+            Result.failure(error)
         }
-
-        require(selectedRole != UserRole.AUTHORITY || selectedAuthorityType != AuthorityType.NONE) {
-            "Authority type is required"
-        }
-
-        val approvalStatus = if (selectedRole == UserRole.CITIZEN) {
-            ApprovalStatus.APPROVED
-        } else {
-            ApprovalStatus.PENDING
-        }
-
-        val result = auth.createUserWithEmailAndPassword(email.trim(), password).await()
-        val uid = result.user?.uid ?: error("Registration succeeded without a user")
-
-        val user = AppUser(
-            uid = uid,
-            name = name.trim(),
-            email = email.trim(),
-            role = selectedRole.name,
-            authorityType = selectedAuthorityType.name,
-            approvalStatus = approvalStatus.name
-        )
-
-        firestore.collection("users").document(uid).set(user).await()
-        user
     }
 
     override suspend fun currentUser(): AppUser? {
-        val uid = auth.currentUser?.uid ?: return null
-        return firestore.collection("users").document(uid).get().await().toObject(AppUser::class.java)
-            ?: AppUser(uid = uid, email = auth.currentUser?.email.orEmpty())
+        val uid = auth.currentUser?.uid
+            ?: return null
+
+        val document = firestore
+            .collection("users")
+            .document(uid)
+            .get()
+            .await()
+
+        val appUser = document.toObject(
+            AppUser::class.java
+        )
+
+        if (appUser == null) {
+            auth.signOut()
+        }
+
+        return appUser
     }
 
-    override suspend fun saveFcmToken(token: String) {
-        val uid = auth.currentUser?.uid ?: return
-        firestore.collection("users").document(uid).update("fcmToken", token).await()
+    override suspend fun saveFcmToken(
+        token: String
+    ) {
+        val uid = auth.currentUser?.uid
+            ?: return
+
+        firestore
+            .collection("users")
+            .document(uid)
+            .update("fcmToken", token)
+            .await()
     }
 
-    override fun logout() = auth.signOut()
+    override fun observePendingUsers():
+            Flow<List<AppUser>> = callbackFlow {
+
+        val listener = firestore
+            .collection("users")
+            .whereEqualTo(
+                "approvalStatus",
+                ApprovalStatus.PENDING.name
+            )
+            .addSnapshotListener { snapshot, error ->
+
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+
+                val users = snapshot
+                    ?.documents
+                    .orEmpty()
+                    .mapNotNull { document ->
+                        document
+                            .toObject(AppUser::class.java)
+                            ?.copy(uid = document.id)
+                    }
+                    .sortedBy { it.createdAt }
+
+                trySend(users)
+            }
+
+        awaitClose {
+            listener.remove()
+        }
+    }
+
+    override suspend fun updateApproval(
+        userId: String,
+        approvalStatus: String
+    ): Result<Unit> = runCatching {
+
+        require(
+            approvalStatus == ApprovalStatus.APPROVED.name ||
+                    approvalStatus == ApprovalStatus.REJECTED.name
+        ) {
+            "Invalid approval status"
+        }
+
+        firestore
+            .collection("users")
+            .document(userId)
+            .update(
+                mapOf(
+                    "approvalStatus" to approvalStatus
+                )
+            )
+            .await()
+
+        Unit
+    }
+
+    override fun logout() {
+        auth.signOut()
+    }
 }
 
 class FirestoreReportRepository(
